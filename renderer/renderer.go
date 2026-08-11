@@ -5,7 +5,7 @@
 //   - ParagraphView lineSpacing → wrapANSI with lineSpacing param
 //   - TextFonts kern → Theme.LetterSpacing (character spacing)
 //   - InlineConvertible attribute merging → styleStack (cascading ANSI codes)
-//   - CodeBlockView → boxed code blocks with language label
+//   - CodeBlockView → code blocks with top and bottom separators
 //   - TableView → box-drawing table with column alignment
 //   - BlockQuoteView → nested │ prefix with depth-aware styling
 package renderer
@@ -367,49 +367,39 @@ func (r *Renderer) renderIndentedCodeBlock(n *parser.Node) {
 }
 
 func (r *Renderer) renderCodeBox(lang string, lines []string) {
-	boxW := r.width - 2
-	if boxW < 20 {
-		boxW = 20
+	codeW := r.width
+	if codeW < 20 {
+		codeW = 20
 	}
 
-	// Top border
-	r.buf.WriteString(r.theme.TableBorder)
-	r.buf.WriteString("┌" + strings.Repeat("─", boxW) + "┐")
-	r.buf.WriteString(ansiReset + "\n")
+	// Keep only horizontal separators; code blocks are intentionally not boxed.
+	drawSeparator := func() {
+		r.buf.WriteString(r.theme.TableBorder)
+		r.buf.WriteString(strings.Repeat("─", codeW))
+		r.buf.WriteString(ansiReset + "\n")
+	}
+	drawSeparator()
 
 	drawCodeLine := func(line string, style string) {
-		r.buf.WriteString(r.theme.TableBorder + "│")
-		r.buf.WriteString(" " + style + line)
-		padding := boxW - 1 - visualWidth(line)
-		if padding > 0 {
-			r.buf.WriteString(strings.Repeat(" ", padding))
-		}
-		r.buf.WriteString(ansiReset + r.theme.TableBorder + "│" + ansiReset + "\n")
+		r.buf.WriteString(style + line + ansiReset + "\n")
 	}
 
 	// Language label
 	if lang != "" {
-		label := lang + " "
-		for _, line := range hardWrapANSI(label, boxW-1) {
+		for _, line := range hardWrapANSI(lang, codeW) {
 			drawCodeLine(line, r.theme.CodeLang)
 		}
-
-		r.buf.WriteString(r.theme.TableBorder)
-		r.buf.WriteString("├" + strings.Repeat("─", boxW) + "┤")
-		r.buf.WriteString(ansiReset + "\n")
 	}
 
 	// Code lines
 	for _, line := range lines {
-		for _, wrapped := range hardWrapANSI(line, boxW-1) {
+		for _, wrapped := range hardWrapANSI(line, codeW) {
 			drawCodeLine(wrapped, r.theme.CodeText)
 		}
 	}
 
-	// Bottom border
-	r.buf.WriteString(r.theme.TableBorder)
-	r.buf.WriteString("└" + strings.Repeat("─", boxW) + "┘")
-	r.buf.WriteString(ansiReset + "\n\n")
+	drawSeparator()
+	r.buf.WriteString("\n")
 }
 
 func (r *Renderer) renderBlockquote(n *parser.Node) {

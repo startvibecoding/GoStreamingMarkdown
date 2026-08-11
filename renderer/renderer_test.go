@@ -179,16 +179,18 @@ func TestRenderFencedCodeBlock(t *testing.T) {
 	out := renderStripped(src, 80)
 	assertContains(t, out, "fmt.Println")
 	assertContains(t, out, "go") // language label
-	assertContains(t, out, "┌")  // box top
-	assertContains(t, out, "└")  // box bottom
-	assertContains(t, out, "│")  // box sides
+	assertHasLine(t, out, strings.Repeat("─", 80))
+	assertNotContains(t, out, "┌")
+	assertNotContains(t, out, "└")
+	assertNotContains(t, out, "│") // no side borders
 }
 
 func TestRenderCodeBlockNoLanguage(t *testing.T) {
 	src := "```\nhello\n```"
 	out := renderStripped(src, 80)
 	assertContains(t, out, "hello")
-	assertContains(t, out, "┌")
+	assertHasLine(t, out, strings.Repeat("─", 80))
+	assertNotContains(t, out, "│")
 }
 
 func TestRenderCodeBlockNoLanguageCJKWidth(t *testing.T) {
@@ -235,21 +237,22 @@ func TestRenderIndentedCodeBlock(t *testing.T) {
 	out := renderStripped(src, 80)
 	assertContains(t, out, "indented code")
 	assertContains(t, out, "second line")
-	assertContains(t, out, "┌") // should be boxed
+	assertHasLine(t, out, strings.Repeat("─", 80)) // horizontal separators only
 }
 
 func TestRenderCodeBlockWidthRespected(t *testing.T) {
 	src := "```go\nfmt.Println(\"hello\")\n```"
 	out := renderStripped(src, 50)
-	assertContains(t, out, "┌")
-	assertBoxLinesEqualWidth(t, out, 50)
+	assertHasLine(t, out, strings.Repeat("─", 50))
+	assertNotContains(t, out, "│")
 }
 
 func TestRenderCodeBlockCJKWidthRespected(t *testing.T) {
 	src := "```text\n中文代码块\n```"
 	out := renderStripped(src, 50)
 	assertContains(t, out, "中文代码块")
-	assertBoxLinesEqualWidth(t, out, 50)
+	assertHasLine(t, out, strings.Repeat("─", 50))
+	assertNotContains(t, out, "│")
 }
 
 func TestRenderMultipleCodeBlocks(t *testing.T) {
@@ -277,7 +280,8 @@ func TestRenderCodeBlockLongLine(t *testing.T) {
 	src := "```\n" + longLine + "\n```"
 	out := renderStripped(src, 80)
 	assertContains(t, out, "x")
-	assertBoxLinesEqualWidth(t, out, 80)
+	assertHasLine(t, out, strings.Repeat("─", 80))
+	assertNotContains(t, out, "│")
 }
 
 // ── Blockquote Rendering ────────────────────────────────────────────────────
@@ -1011,7 +1015,8 @@ func TestRenderOnlyFormatting(t *testing.T) {
 
 func TestRenderEmptyCodeBlock(t *testing.T) {
 	out := renderStripped("```\n```", 80)
-	assertContains(t, out, "┌")
+	assertHasLine(t, out, strings.Repeat("─", 80))
+	assertNotContains(t, out, "│")
 }
 
 func TestRenderEmptyTable(t *testing.T) {
