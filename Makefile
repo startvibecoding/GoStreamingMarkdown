@@ -105,17 +105,7 @@ run: build ## Build and run with example markdown.
 
 .PHONY: demo
 demo: build ## Run static and streaming demos.
-	@printf '%s\n' \
-		'# GoStreamingMarkdown Demo' '' \
-		'This is a **bold** and *italic* paragraph.' '' \
-		'```go' 'func main() {' '    fmt.Println("Hello!")' '}' '```' '' \
-		'| Name | Age |' '|------|-----|' '| Alice | 30 |' '| Bob | 25 |' '' \
-		'> A blockquote.' '' \
-		'- Item one' '- [x] Done' '- [ ] Todo' '' \
-		'1. First' '2. Second' '' \
-		'---' '' \
-		'See [Go](https://go.dev).' \
-		| ./$(BINARY) -w $${COLUMNS:-80}
+	@./$(BINARY) -w $${COLUMNS:-80} examples/demo-blocks.md
 	@echo
 	@echo 'Streaming SSE text demo in 2 seconds...'
 	@sleep 2
