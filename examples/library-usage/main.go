@@ -3,7 +3,6 @@ package main
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/startvibecoding/GoStreamingMarkdown/gsm"
@@ -100,9 +99,4 @@ Code block
 	// Light theme
 	fmt.Println("Light theme:")
 	fmt.Println(gsm.Render(markdown, 60, gsm.LightTheme()))
-}
-
-// Helper to repeat strings
-func repeat(s string, n int) string {
-	return strings.Repeat(s, n)
 }

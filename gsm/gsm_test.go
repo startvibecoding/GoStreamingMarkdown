@@ -3,8 +3,8 @@ package gsm
 import (
 	"strings"
 	"testing"
-	"unicode/utf8"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/startvibecoding/GoStreamingMarkdown/renderer"
 )

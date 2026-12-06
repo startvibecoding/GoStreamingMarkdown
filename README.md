@@ -73,7 +73,7 @@ echo '# Hello **world**' | GoStreamingMarkdown
 | `-h, --help` | Show help |
 | `-s, --stream` | Streaming mode (in-place redraw) |
 | `-d, --delay <dur>` | Stream update interval (e.g. `50ms`, `1s`) |
-| `-t, --theme <name>` | Theme: `dark` (default) or `light` |
+| `-t, --theme <name>` | Theme: `auto` (default), `dark`, or `light` |
 | `-w, --width <cols>` | Terminal width (default: 80) |
 
 ## Architecture
@@ -91,7 +91,7 @@ Input Text
 └──────────┬──────────┘
            ▼
 ┌─────────────────────┐
-│ 2. Parse (AST)       │  CommonMark compatible parser
+│ 2. Parse (AST)       │  CommonMark-style parser
 │                      │  Block: heading, paragraph, code,
 │                      │  blockquote, list, table, hr
 │                      │  Inline: emphasis, strong, code,

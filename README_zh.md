@@ -73,7 +73,7 @@ echo '# Hello **world**' | GoStreamingMarkdown
 | `-h, --help` | 显示帮助 |
 | `-s, --stream` | 流式模式（原地重绘） |
 | `-d, --delay <dur>` | 流式更新间隔（如 `50ms`, `1s`） |
-| `-t, --theme <name>` | 主题：`dark`（默认）或 `light` |
+| `-t, --theme <name>` | 主题：`auto`（默认）、`dark` 或 `light` |
 | `-w, --width <cols>` | 终端宽度（默认 80） |
 
 ## 架构
@@ -91,7 +91,7 @@ echo '# Hello **world**' | GoStreamingMarkdown
 └──────────┬──────────┘
            ▼
 ┌─────────────────────┐
-│ 2. Parse (AST)       │  CommonMark 兼容解析器
+│ 2. Parse (AST)       │  CommonMark 风格解析器
 │                      │  Block: heading, paragraph, code,
 │                      │  blockquote, list, table, hr
 │                      │  Inline: emphasis, strong, code,

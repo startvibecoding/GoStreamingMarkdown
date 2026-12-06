@@ -45,18 +45,6 @@ const (
 	ansiFgBrightMagenta = "\033[95m"
 	ansiFgBrightCyan    = "\033[96m"
 	ansiFgBrightWhite   = "\033[97m"
-
-	ansiBgBlack   = "\033[40m"
-	ansiBgRed     = "\033[41m"
-	ansiBgGreen   = "\033[42m"
-	ansiBgYellow  = "\033[43m"
-	ansiBgBlue    = "\033[44m"
-	ansiBgMagenta = "\033[45m"
-	ansiBgCyan    = "\033[46m"
-	ansiBgWhite   = "\033[47m"
-
-	ansiBgBrightBlack = "\033[100m"
-	ansiBgBrightWhite = "\033[107m"
 )
 
 // ── Theme ───────────────────────────────────────────────────────────────────
@@ -235,6 +223,7 @@ func New(theme *Theme, width int) *Renderer {
 //	fmt.Println(r.Render(doc))
 func (r *Renderer) Render(doc *parser.Node) string {
 	r.buf.Reset()
+	r.styleStack = r.styleStack[:0]
 	r.renderChildren(doc)
 	return r.buf.String()
 }
@@ -255,8 +244,14 @@ func (r *Renderer) popStyle() {
 	if len(r.styleStack) > 0 {
 		r.styleStack = r.styleStack[:len(r.styleStack)-1]
 	}
+	r.resetStyle()
+}
+
+// resetStyle emits a reset and re-applies the enclosing styles, so inline
+// elements rendered with raw escape codes do not clobber a parent style
+// (for example a heading containing a bold word or a link).
+func (r *Renderer) resetStyle() {
 	r.buf.WriteString(ansiReset)
-	// Re-emit parent styles
 	for _, s := range r.styleStack {
 		r.buf.WriteString(s)
 	}
@@ -309,7 +304,7 @@ func (r *Renderer) renderNode(n *parser.Node) {
 		r.buf.WriteString(" ")
 		r.buf.WriteString(r.theme.LinkURL)
 		r.buf.WriteString("(" + n.URL + ")")
-		r.buf.WriteString(ansiReset)
+		r.resetStyle()
 	case parser.NodeImage:
 		alt := ""
 		if len(n.Children) > 0 {
@@ -317,12 +312,12 @@ func (r *Renderer) renderNode(n *parser.Node) {
 		}
 		r.buf.WriteString(r.theme.Code)
 		r.buf.WriteString("🖼 " + alt)
-		r.buf.WriteString(ansiReset)
+		r.resetStyle()
 		if n.URL != "" {
 			r.buf.WriteString(" ")
 			r.buf.WriteString(r.theme.LinkURL)
 			r.buf.WriteString("(" + n.URL + ")")
-			r.buf.WriteString(ansiReset)
+			r.resetStyle()
 		}
 	case parser.NodeStrikethrough:
 		r.pushStyle(r.theme.Strike)
@@ -331,7 +326,7 @@ func (r *Renderer) renderNode(n *parser.Node) {
 	case parser.NodeAutolink:
 		r.buf.WriteString(r.theme.Link)
 		r.buf.WriteString(n.URL)
-		r.buf.WriteString(ansiReset)
+		r.resetStyle()
 	case parser.NodeSoftBreak:
 		r.buf.WriteByte('\n')
 	case parser.NodeHardBreak, parser.NodeLineBreak:
@@ -364,32 +359,38 @@ func (r *Renderer) getHeadingStyle(level int) string {
 
 func (r *Renderer) renderHeading(n *parser.Node) {
 	prefix := strings.Repeat("#", n.Level) + " "
-	style := r.getHeadingStyle(n.Level)
 	var tmp bytes.Buffer
 	oldBuf := r.buf
 	r.buf = tmp
-	r.buf.WriteString(style)
+	r.pushStyle(r.getHeadingStyle(n.Level))
 	r.buf.WriteString(prefix)
 	r.renderInlineContent(n)
-	r.buf.WriteString(ansiReset)
-	tmp = r.buf
+	r.popStyle()
+	rendered := r.buf.String()
 	r.buf = oldBuf
-	wrapped := wrapANSI(tmp.String(), r.width, "", r.theme.LineSpacing)
+	wrapped := wrapANSI(rendered, r.width, "", r.theme.LineSpacing)
 	r.buf.WriteString(wrapped)
 	r.buf.WriteString("\n\n")
 }
 
 func (r *Renderer) renderParagraph(n *parser.Node) {
 	// Mirrors Swift ParagraphView with lineBreakMode = .byWordWrapping, lineSpacing: 5
+	rendered := r.renderInlineToString(n)
+	wrapped := wrapANSI(rendered, r.width, "", r.theme.LineSpacing)
+	r.buf.WriteString(wrapped)
+	r.buf.WriteString("\n\n")
+}
+
+// renderInlineToString renders a node's inline children into a string without
+// touching the renderer's output buffer.
+func (r *Renderer) renderInlineToString(n *parser.Node) string {
 	var tmp bytes.Buffer
 	oldBuf := r.buf
 	r.buf = tmp
 	r.renderInlineContent(n)
-	tmp = r.buf
+	rendered := r.buf.String()
 	r.buf = oldBuf
-	wrapped := wrapANSI(tmp.String(), r.width, "", r.theme.LineSpacing)
-	r.buf.WriteString(wrapped)
-	r.buf.WriteString("\n\n")
+	return rendered
 }
 
 func (r *Renderer) renderFencedCodeBlock(n *parser.Node) {
@@ -430,7 +431,7 @@ func (r *Renderer) renderCodeBox(lang string, lines []string) {
 
 	// Code lines
 	for _, line := range lines {
-		for _, wrapped := range hardWrapANSI(line, codeW) {
+		for _, wrapped := range hardWrapANSI(expandTabs(line, 8), codeW) {
 			drawCodeLine(wrapped, r.theme.CodeText)
 		}
 	}
@@ -440,9 +441,9 @@ func (r *Renderer) renderCodeBox(lang string, lines []string) {
 }
 
 func (r *Renderer) renderBlockquote(n *parser.Node) {
-	// Recursive rendering with depth-aware bar (mirrors Swift BlockQuoteView)
-	depth := n.QuoteLevel
-	bar := strings.Repeat("│ ", depth+1)
+	// Nested quotes are rendered recursively, so each level adds exactly one
+	// bar; QuoteLevel records the structural depth for consumers of the AST.
+	bar := "│ "
 	barW := visualWidth(bar)
 
 	sub := &Renderer{theme: r.theme, width: r.width - barW}
@@ -482,7 +483,9 @@ func (r *Renderer) renderListItem(n *parser.Node) {
 		}
 		p = p.Parent
 	}
-	indent = strings.Repeat("  ", depth-1)
+	if depth > 0 {
+		indent = strings.Repeat("  ", depth-1)
+	}
 
 	isOrdered := n.Parent != nil && n.Parent.Type == parser.NodeOrderedList
 	marker := ""
@@ -522,14 +525,8 @@ func (r *Renderer) renderListItem(n *parser.Node) {
 
 	for _, child := range n.Children {
 		if child.Type == parser.NodeParagraph {
-			var tmp bytes.Buffer
-			oldBuf := r.buf
-			r.buf = tmp
-			r.renderInlineContent(child)
-			tmp = r.buf
-			r.buf = oldBuf
-
-			wrapped := wrapANSI(tmp.String(), r.width-markerW, "", r.theme.LineSpacing)
+			rendered := r.renderInlineToString(child)
+			wrapped := wrapANSI(rendered, r.width-markerW, "", r.theme.LineSpacing)
 			lines := strings.Split(wrapped, "\n")
 			for i, line := range lines {
 				if i == 0 {
@@ -599,6 +596,7 @@ func (r *Renderer) renderTable(n *parser.Node) {
 		}
 	}
 	colWidths = fitTableColumnWidths(colWidths, r.width)
+	aligns := n.Align
 
 	drawSep := func(left, mid, right, fill string) {
 		r.buf.WriteString(r.theme.TableBorder + left)
@@ -637,10 +635,21 @@ func (r *Renderer) renderTable(n *parser.Node) {
 				if pad < 0 {
 					pad = 0
 				}
+				leftPad, rightPad := 0, pad
+				if i < len(aligns) {
+					switch aligns[i] {
+					case "right":
+						leftPad, rightPad = pad, 0
+					case "center":
+						leftPad = pad / 2
+						rightPad = pad - leftPad
+					}
+				}
+				padding := strings.Repeat(" ", leftPad) + text + strings.Repeat(" ", rightPad+1)
 				if isHeader {
-					r.buf.WriteString(r.theme.TableHeaderText + " " + text + strings.Repeat(" ", pad+1) + ansiReset)
+					r.buf.WriteString(r.theme.TableHeaderText + " " + padding + ansiReset)
 				} else {
-					r.buf.WriteString(" " + text + strings.Repeat(" ", pad+1) + ansiReset)
+					r.buf.WriteString(" " + padding + ansiReset)
 				}
 				r.buf.WriteString(r.theme.TableBorder + "│")
 			}
@@ -793,18 +802,6 @@ func (r *Renderer) renderInlineContent(n *parser.Node) {
 	}
 }
 
-func getTextNode(n *parser.Node) (*parser.Node, bool) {
-	for _, c := range n.Children {
-		if c.Type == parser.NodeText {
-			return c, true
-		}
-		if t, ok := getTextNode(c); ok {
-			return t, true
-		}
-	}
-	return nil, false
-}
-
 // ── ANSI-aware Word Wrapping ────────────────────────────────────────────────
 // Mirrors Swift UITextView .byWordWrapping with lineSpacing.
 
@@ -892,9 +889,22 @@ func wrapANSI(text string, maxWidth int, indent string, lineSpacing int) string 
 		if lineHasContent && col+wordCol > availWidth {
 			flushLine()
 		}
-		line.Write(word.Bytes())
-		col += wordCol
-		lineHasContent = true
+		if wordCol > availWidth {
+			// A single token wider than the line (long URL, CJK text without
+			// spaces): hard-wrap it instead of overflowing the terminal.
+			for i, part := range hardWrapANSI(word.String(), availWidth) {
+				if i > 0 {
+					flushLine()
+				}
+				line.WriteString(part)
+				col += visualWidth(part)
+				lineHasContent = true
+			}
+		} else {
+			line.Write(word.Bytes())
+			col += wordCol
+			lineHasContent = true
+		}
 		word.Reset()
 		wordCol = 0
 	}
@@ -912,12 +922,12 @@ func wrapANSI(text string, maxWidth int, indent string, lineSpacing int) string 
 		for _, ch := range seg.text {
 			if ch == ' ' || ch == '\t' {
 				flushWord()
-				chW := runeVisualWidth(ch)
-				if col+chW > availWidth && lineHasContent {
+				// Tabs are normalized to a single space so width math matches output.
+				if col+1 > availWidth && lineHasContent {
 					flushLine()
 				} else {
-					line.WriteRune(ch)
-					col += chW
+					line.WriteByte(' ')
+					col++
 					lineHasContent = true
 				}
 			} else {
@@ -932,6 +942,27 @@ func wrapANSI(text string, maxWidth int, indent string, lineSpacing int) string 
 }
 
 // ── Utilities ───────────────────────────────────────────────────────────────
+
+// expandTabs replaces tabs with spaces up to the next tab stop, so that code
+// line widths match what the terminal displays.
+func expandTabs(s string, tabWidth int) string {
+	if !strings.ContainsRune(s, '\t') {
+		return s
+	}
+	var b strings.Builder
+	col := 0
+	for _, r := range s {
+		if r == '\t' {
+			n := tabWidth - col%tabWidth
+			b.WriteString(strings.Repeat(" ", n))
+			col += n
+			continue
+		}
+		b.WriteRune(r)
+		col += runeVisualWidth(r)
+	}
+	return b.String()
+}
 
 // visualWidth returns the terminal display width of a string, ignoring ANSI escape sequences.
 func visualWidth(s string) int {

@@ -71,12 +71,14 @@ type Node struct {
 	StartNum int    // start number for ordered lists (mirrors swift-markdown)
 
 	// Inline-level fields
-	Text  string // literal text content
-	URL   string // link/image destination
-	Title string // link/image title
+	Text          string // literal text content
+	URL           string // link/image destination
+	Title         string // link/image title
+	OpenDelimiter bool   // unmatched but valid emphasis opener (streaming rewrite)
 
 	// Table fields
-	IsTableHeader bool // true for header cells/rows
+	IsTableHeader bool     // true for header cells/rows
+	Align         []string // per-column alignment: left, center, right, or ""
 
 	// List fields
 	Checked        bool // task list checkbox state

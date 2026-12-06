@@ -3,6 +3,7 @@ package parser
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -1369,4 +1370,284 @@ func TestFindChild(t *testing.T) {
 	if cb != nil {
 		t.Error("should not find code block")
 	}
+}
+
+// ── Regression Tests ────────────────────────────────────────────────────────
+// These cover defects found during review: parser hangs, code-corrupting LaTeX
+// preprocessing, streaming emphasis, emphasis flanking, CRLF input and tables.
+
+// parseWithinTimeout fails the test instead of hanging the suite.
+func parseWithinTimeout(t *testing.T, src string, opt ParseOption) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		Parse(src, opt)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Parse(%q) did not terminate", src)
+	}
+}
+
+func TestParseCRLFTerminates(t *testing.T) {
+	parseWithinTimeout(t, "# Title\r\n\r\npara\r\n", DefaultOption())
+	doc := parse("# Title\r\n\r\npara\r\n")
+	h := findNode(doc, NodeHeading)
+	if h == nil {
+		t.Fatal("expected heading from CRLF input")
+	}
+	if strings.Contains(h.TextContent(), "\r") {
+		t.Errorf("carriage return leaked into text: %q", h.TextContent())
+	}
+}
+
+func TestParseWhitespaceOnlyLinesTerminate(t *testing.T) {
+	for _, src := range []string{"a\n\t\nb", "a\n   \nb", "a\n\u00a0\nb"} {
+		parseWithinTimeout(t, src, DefaultOption())
+	}
+}
+
+func TestParseIndentedHeading(t *testing.T) {
+	parseWithinTimeout(t, "  # Indented", DefaultOption())
+	doc := parse("  # Indented")
+	h := findNode(doc, NodeHeading)
+	if h == nil {
+		t.Fatal("expected up-to-3-space indented heading")
+	}
+	if h.Level != 1 {
+		t.Errorf("expected level 1, got %d", h.Level)
+	}
+	if got := strings.TrimSpace(h.TextContent()); got != "Indented" {
+		t.Errorf("unexpected heading text %q", got)
+	}
+}
+
+func TestHeadingTrailingHashWithoutSpace(t *testing.T) {
+	doc := parse("# C#")
+	h := findNode(doc, NodeHeading)
+	if h == nil {
+		t.Fatal("expected heading")
+	}
+	if got := strings.TrimSpace(h.TextContent()); got != "C#" {
+		t.Errorf("trailing hash without preceding space must be kept, got %q", got)
+	}
+}
+
+func TestSpeculativeClosesStrong(t *testing.T) {
+	doc := parseStream("hello **wor")
+	strong := findNode(doc, NodeStrong)
+	if strong == nil {
+		t.Fatal("expected speculative strong for partial stream")
+	}
+	if !strings.Contains(strong.TextContent(), "wor") {
+		t.Errorf("strong should contain the streamed text, got %q", strong.TextContent())
+	}
+	if strings.Contains(doc.TextContent(), "**") {
+		t.Errorf("literal ** should be consumed, got %q", doc.TextContent())
+	}
+}
+
+func TestSpeculativeClosesEmphasis(t *testing.T) {
+	doc := parseStream("hello *wor")
+	em := findNode(doc, NodeEmphasis)
+	if em == nil {
+		t.Fatal("expected speculative emphasis for partial stream")
+	}
+	if !strings.Contains(em.TextContent(), "wor") {
+		t.Errorf("emphasis should contain the streamed text, got %q", em.TextContent())
+	}
+}
+
+func TestSpeculativeClosesNested(t *testing.T) {
+	doc := parseStream("**a *b")
+	strong := findNode(doc, NodeStrong)
+	if strong == nil {
+		t.Fatal("expected strong for partial stream")
+	}
+	if findNode(strong, NodeEmphasis) == nil {
+		t.Error("expected nested emphasis inside strong")
+	}
+}
+
+func TestSpeculativeKeepsTrailingDelimiters(t *testing.T) {
+	for _, src := range []string{"hello *", "hello **", `literal \*`} {
+		doc := parseStream(src)
+		if findNode(doc, NodeEmphasis) != nil || findNode(doc, NodeStrong) != nil {
+			t.Errorf("%q should not create empty emphasis", src)
+		}
+		if !strings.Contains(doc.TextContent(), "*") {
+			t.Errorf("%q: trailing literal * was dropped: %q", src, doc.TextContent())
+		}
+	}
+}
+
+func TestLaTeXSkipsInlineCode(t *testing.T) {
+	doc := parse("use `a $x$ b` here")
+	spans := findAllNodes(doc, NodeCodeSpan)
+	if len(spans) != 1 {
+		t.Fatalf("expected exactly one code span, got %d", len(spans))
+	}
+	if spans[0].Text != "a $x$ b" {
+		t.Errorf("code span was rewritten: %q", spans[0].Text)
+	}
+}
+
+func TestLaTeXSkipsFencedCode(t *testing.T) {
+	doc := parse("```\necho $x$ y\n```")
+	cb := findNode(doc, NodeFencedCodeBlock)
+	if cb == nil {
+		t.Fatal("expected code block")
+	}
+	if cb.Code != "echo $x$ y" {
+		t.Errorf("fenced code was rewritten: %q", cb.Code)
+	}
+}
+
+func TestLaTeXIgnoresCurrency(t *testing.T) {
+	doc := parse("It costs $5 and $10 total")
+	if findNode(doc, NodeCodeSpan) != nil {
+		t.Error("currency should not become inline math")
+	}
+	if txt := doc.TextContent(); !strings.Contains(txt, "$5") || !strings.Contains(txt, "$10") {
+		t.Errorf("currency text lost: %q", txt)
+	}
+}
+
+func TestLaTeXEscapedDollar(t *testing.T) {
+	doc := parse(`price \$5 or $10`)
+	if findNode(doc, NodeCodeSpan) != nil {
+		t.Error("escaped dollar should not start inline math")
+	}
+}
+
+func TestEmphasisIntrawordUnderscore(t *testing.T) {
+	doc := parse("call my_func_name here")
+	if findNode(doc, NodeEmphasis) != nil {
+		t.Error("intraword underscore must stay literal")
+	}
+}
+
+func TestEmphasisSpacesAreLiteral(t *testing.T) {
+	doc := parse("result = 2 * 3 * 4")
+	if findNode(doc, NodeEmphasis) != nil {
+		t.Error("asterisks surrounded by spaces must stay literal")
+	}
+	if got := strings.TrimSpace(doc.TextContent()); got != "result = 2 * 3 * 4" {
+		t.Errorf("unexpected text %q", got)
+	}
+}
+
+func TestEmphasisTripleDelimiter(t *testing.T) {
+	doc := parse("***x***")
+	em := findNode(doc, NodeEmphasis)
+	if em == nil {
+		t.Fatal("expected emphasis for ***x***")
+	}
+	if findNode(em, NodeStrong) == nil {
+		t.Error("expected strong nested in emphasis")
+	}
+	if strings.Contains(doc.TextContent(), "*") {
+		t.Errorf("delimiters leaked into text: %q", doc.TextContent())
+	}
+}
+
+func TestEmphasisOverlongCloserLeavesLiteral(t *testing.T) {
+	doc := parse("**a***")
+	strong := findNode(doc, NodeStrong)
+	if strong == nil {
+		t.Fatal("expected strong")
+	}
+	if !strings.Contains(doc.TextContent(), "*") {
+		t.Errorf("extra closing delimiter should be literal, got %q", doc.TextContent())
+	}
+}
+
+func TestTableWithoutLeadingPipe(t *testing.T) {
+	doc := parse("a | b\n--- | ---\n1 | 2")
+	if findNode(doc, NodeTable) == nil {
+		t.Fatal("expected table without leading pipe")
+	}
+}
+
+func TestTablePipeInsideCodeSpan(t *testing.T) {
+	doc := parse("| a | b |\n|---|---|\n| `x|y` | z |")
+	table := findNode(doc, NodeTable)
+	if table == nil {
+		t.Fatal("expected table")
+	}
+	rows := findAllNodes(table, NodeTableRow)
+	last := rows[len(rows)-1]
+	if len(last.Children) != 2 {
+		t.Fatalf("expected 2 cells, got %d", len(last.Children))
+	}
+	if got := last.Children[0].TextContent(); !strings.Contains(got, "x|y") {
+		t.Errorf("pipe in code span should stay in cell, got %q", got)
+	}
+}
+
+func TestTableEscapedPipe(t *testing.T) {
+	doc := parse("| a | b |\n|---|---|\n| x \\| y | z |")
+	table := findNode(doc, NodeTable)
+	if table == nil {
+		t.Fatal("expected table")
+	}
+	rows := findAllNodes(table, NodeTableRow)
+	last := rows[len(rows)-1]
+	if len(last.Children) != 2 {
+		t.Fatalf("expected 2 cells, got %d", len(last.Children))
+	}
+	if got := last.Children[0].TextContent(); !strings.Contains(got, "x | y") {
+		t.Errorf("escaped pipe should render as a pipe, got %q", got)
+	}
+}
+
+func TestBlockquoteNestedQuoteLevel(t *testing.T) {
+	doc := parse("> outer\n> > inner")
+	var levels []int
+	doc.Walk(func(n *Node) bool {
+		if n.Type == NodeBlockquote {
+			levels = append(levels, n.QuoteLevel)
+		}
+		return true
+	})
+	if len(levels) != 2 {
+		t.Fatalf("expected 2 blockquotes, got %d", len(levels))
+	}
+	if levels[0] != 0 || levels[1] != 1 {
+		t.Errorf("expected quote levels [0 1], got %v", levels)
+	}
+}
+
+func TestEscapedCharacterKeepsFollowingText(t *testing.T) {
+	doc := parse(`a \*b`)
+	if got := strings.TrimSpace(doc.TextContent()); got != "a *b" {
+		t.Errorf("escape should keep the following character, got %q", got)
+	}
+}
+
+// FuzzParse guards against hangs and panics on arbitrary input. `go test` runs
+// the seeds; use `go test ./parser -fuzz=FuzzParse` for deeper exploration.
+func FuzzParse(f *testing.F) {
+	seeds := []string{
+		"# Title\r\n\r\npara\r\n",
+		"  # Indented",
+		"a\n\t\nb",
+		"**a *b",
+		"***x***",
+		"```\necho $x$ y\n```",
+		"| a | b |\n|---|---|\n| `x|y` | z |",
+		"a | b\n--- | ---\n1 | 2",
+		"> > nested\n>\n> out",
+		"$$E=mc^2$$",
+		"\x00\x01\x02",
+	}
+	for _, s := range seeds {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, src string) {
+		Parse(src, DefaultOption())
+		Parse(src, StreamOption())
+	})
 }

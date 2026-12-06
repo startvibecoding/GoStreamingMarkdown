@@ -646,8 +646,15 @@ func TestWrapANSIWithLineSpacing(t *testing.T) {
 func TestWrapANSISingleWord(t *testing.T) {
 	input := "Supercalifragilisticexpialidocious"
 	result := wrapANSI(input, 10, "", 0)
-	// Single long word should be on its own line (no good break point)
-	assertContains(t, result, "Supercalifragilisticexpialidocious")
+	// A token wider than the line must be hard-wrapped instead of overflowing.
+	if got := strings.Join(strings.Split(result, "\n"), ""); got != input {
+		t.Errorf("wrapped word lost characters: %q", got)
+	}
+	for _, line := range strings.Split(result, "\n") {
+		if visualWidth(line) > 10 {
+			t.Errorf("line %q exceeds width 10: %d", line, visualWidth(line))
+		}
+	}
 }
 
 func TestWrapANSIEmpty(t *testing.T) {
@@ -1125,4 +1132,60 @@ func TestRenderBlockquoteFollowedByTable(t *testing.T) {
 	out := renderStripped(src, 80)
 	assertContains(t, out, "Quote")
 	assertContains(t, out, "A")
+}
+
+// ── Regression Tests ────────────────────────────────────────────────────────
+
+func TestHeadingStyleRestoredAfterInline(t *testing.T) {
+	out := render("# A **B** C", 80)
+	// After the nested strong resets, the heading style must be re-emitted.
+	if !strings.Contains(out, "\x1b[1m\x1b[96m C") {
+		t.Errorf("heading style lost after bold: %q", out)
+	}
+}
+
+func TestLongCJKParagraphWraps(t *testing.T) {
+	out := renderStripped(strings.Repeat("中", 30), 20)
+	for _, line := range strings.Split(out, "\n") {
+		if visualWidth(line) > 20 {
+			t.Errorf("line %q exceeds width 20 (%d)", line, visualWidth(line))
+		}
+	}
+}
+
+func TestTableColumnAlignment(t *testing.T) {
+	out := renderStripped("| a | b | c |\n|:--|:--:|--:|\n| 1 | 2 | 3 |", 80)
+	if !strings.Contains(out, "│ 1   │  2  │   3 │") {
+		t.Errorf("unexpected table alignment:\n%s", out)
+	}
+}
+
+func TestRenderBareListItemDoesNotPanic(t *testing.T) {
+	doc := parser.NewNode(parser.NodeDocument)
+	doc.Append(parser.NewNode(parser.NodeListItem))
+	r := New(nil, 80)
+	_ = r.Render(doc) // must not panic on depth 0
+}
+
+func TestRenderTabsInCodeBlock(t *testing.T) {
+	out := renderStripped("```\na\tb\n```", 20)
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "\t") {
+			t.Errorf("tab should be expanded: %q", line)
+		}
+	}
+}
+
+func TestHeadingStyleRestoredAfterLink(t *testing.T) {
+	out := render("# A [L](u) C", 80)
+	if !strings.Contains(out, "\x1b[1m\x1b[96m C") {
+		t.Errorf("heading style lost after link: %q", out)
+	}
+}
+
+func TestBoldStyleRestoredAfterLink(t *testing.T) {
+	out := render("**a [L](u) b**", 80)
+	if !strings.Contains(out, "\x1b[1m b") {
+		t.Errorf("bold style lost after link: %q", out)
+	}
 }

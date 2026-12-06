@@ -3,18 +3,12 @@ package parser
 import (
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 // ── Preprocessor (LaTeX) ────────────────────────────────────────────────────
 // Mirrors Swift LaTexPreProcessorImpl.
 
 var (
-	reDollarBlockMath = regexp.MustCompile(`(?m)^\s*\$\$([\s\S]*?)\$\$\s*$`)
-	reDollarInline    = regexp.MustCompile(`\$([^$\n]+?)\$`)
-	reSlashBracket    = regexp.MustCompile(`(?m)^\s*\\\[([\s\S]*?)\\\]\s*$`)
-	reInlineParen     = regexp.MustCompile(`\\\([\s\S]*?\\\)`)
-
 	// LaTeX syntax filters (matching Swift filteringUnsupportedSyntaxes)
 	reBoxed     = regexp.MustCompile(`\\boxed\s*\{`)
 	reDfrac     = regexp.MustCompile(`\\dfrac`)
@@ -27,36 +21,207 @@ var (
 	reBracketSz = regexp.MustCompile(`\\(?:big|Big|bigg|Bigg)[lr]?`)
 )
 
+// preprocessLaTeX converts LaTeX math into fenced code blocks (block math) and
+// inline code spans (inline math).
+//
+// Fenced code blocks and inline code spans are copied through verbatim, so a
+// `$x$` that happens to live inside code is never rewritten. Escaped `\$` is
+// also left alone.
 func preprocessLaTeX(src string) string {
-	src = reDollarBlockMath.ReplaceAllStringFunc(src, func(m string) string {
-		inner := reDollarBlockMath.FindStringSubmatch(m)
-		if len(inner) < 2 {
-			return m
+	lines := strings.Split(src, "\n")
+	out := make([]string, 0, len(lines))
+
+	for i := 0; i < len(lines); {
+		line := lines[i]
+
+		// Copy fenced code blocks through untouched.
+		if fenceCh, fenceLen, ok := fenceMarker(line); ok {
+			out = append(out, line)
+			i++
+			for i < len(lines) {
+				cur := lines[i]
+				out = append(out, cur)
+				i++
+				if isFenceClose(cur, fenceCh, fenceLen) {
+					break
+				}
+			}
+			continue
 		}
-		code := filterLatexSyntax(inner[1])
-		return "```blockmath\n" + strings.TrimSpace(code) + "\n```"
-	})
-	src = reSlashBracket.ReplaceAllStringFunc(src, func(m string) string {
-		inner := reSlashBracket.FindStringSubmatch(m)
-		if len(inner) < 2 {
-			return m
+
+		// Block math must be the only thing on its line(s), matching the
+		// previous regex behavior while still skipping code fences.
+		if code, end, ok := blockMathSpan(lines, i); ok {
+			out = append(out, "```blockmath")
+			out = append(out, strings.TrimSpace(filterLatexSyntax(code)))
+			out = append(out, "```")
+			i = end + 1
+			continue
 		}
-		code := filterLatexSyntax(inner[1])
-		return "```blockmath\n" + strings.TrimSpace(code) + "\n```"
-	})
-	src = reInlineParen.ReplaceAllStringFunc(src, func(m string) string {
-		code := filterLatexSyntax(m)
-		return "`" + code + "`"
-	})
-	src = reDollarInline.ReplaceAllStringFunc(src, func(m string) string {
-		inner := reDollarInline.FindStringSubmatch(m)
-		if len(inner) < 2 {
-			return m
+
+		out = append(out, preprocessInlineMath(line))
+		i++
+	}
+	return strings.Join(out, "\n")
+}
+
+// fenceMarker reports whether line opens a ``` or ~~~ fence.
+func fenceMarker(line string) (byte, int, bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 3 {
+		return 0, 0, false
+	}
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, false
+	}
+	return ch, n, true
+}
+
+// isFenceClose reports whether line closes a fence opened with ch repeated minLen times.
+func isFenceClose(line string, ch byte, minLen int) bool {
+	trimmed := strings.TrimLeft(line, " \t")
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	return n >= minLen && strings.TrimSpace(trimmed[n:]) == ""
+}
+
+// blockMathSpan detects a $$...$$ or \[...\] block starting at lines[start] and
+// returns its inner text and the index of the closing line.
+func blockMathSpan(lines []string, start int) (string, int, bool) {
+	trimmed := strings.TrimSpace(lines[start])
+	var closer string
+	switch {
+	case strings.HasPrefix(trimmed, "$$"):
+		closer = "$$"
+	case strings.HasPrefix(trimmed, `\[`):
+		closer = `\]`
+	default:
+		return "", 0, false
+	}
+
+	rest := trimmed[2:]
+	if idx := strings.Index(rest, closer); idx >= 0 {
+		if strings.TrimSpace(rest[idx+2:]) != "" {
+			return "", 0, false
 		}
-		code := filterLatexSyntax(inner[1])
-		return "`$" + code + "$`"
-	})
-	return src
+		return rest[:idx], start, true
+	}
+
+	parts := []string{rest}
+	for j := start + 1; j < len(lines); j++ {
+		// Never let a math block swallow a code fence.
+		if _, _, ok := fenceMarker(lines[j]); ok {
+			return "", 0, false
+		}
+		if idx := strings.Index(lines[j], closer); idx >= 0 {
+			if strings.TrimSpace(lines[j][idx+2:]) != "" {
+				return "", 0, false
+			}
+			parts = append(parts, lines[j][:idx])
+			return strings.Join(parts, "\n"), j, true
+		}
+		parts = append(parts, lines[j])
+	}
+	return "", 0, false
+}
+
+// preprocessInlineMath rewrites $...$ and \(...\) outside of code spans.
+func preprocessInlineMath(s string) string {
+	var out strings.Builder
+	for i := 0; i < len(s); {
+		// Copy inline code spans verbatim.
+		if s[i] == '`' {
+			run := 0
+			for i+run < len(s) && s[i+run] == '`' {
+				run++
+			}
+			if end := findCodeSpanEnd(s, i+run, run); end >= 0 {
+				out.WriteString(s[i:end])
+				i = end
+			} else {
+				out.WriteString(s[i : i+run])
+				i += run
+			}
+			continue
+		}
+
+		// \( ... \)
+		if s[i] == '\\' && i+1 < len(s) && s[i+1] == '(' {
+			if end := strings.Index(s[i+2:], `\)`); end >= 0 {
+				end += i + 4
+				out.WriteString("`" + filterLatexSyntax(s[i:end]) + "`")
+				i = end
+				continue
+			}
+			out.WriteString(s[i : i+2])
+			i += 2
+			continue
+		}
+
+		// Escaped characters (including \$) stay as-is for the inline parser.
+		if s[i] == '\\' && i+1 < len(s) {
+			out.WriteString(s[i : i+2])
+			i += 2
+			continue
+		}
+
+		if s[i] == '$' {
+			if j := strings.IndexByte(s[i+1:], '$'); j > 0 {
+				inner := s[i+1 : i+1+j]
+				if looksLikeInlineMath(inner) {
+					out.WriteString("`$" + filterLatexSyntax(inner) + "$`")
+					i += 1 + j + 1
+					continue
+				}
+			}
+			out.WriteByte('$')
+			i++
+			continue
+		}
+
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String()
+}
+
+// findCodeSpanEnd returns the index just past the closing run of n backticks,
+// or -1 when the span is not closed.
+func findCodeSpanEnd(s string, from, n int) int {
+	for i := from; i < len(s); {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		run := 0
+		for i+run < len(s) && s[i+run] == '`' {
+			run++
+		}
+		if run == n {
+			return i + run
+		}
+		i += run
+	}
+	return -1
+}
+
+// looksLikeInlineMath rejects currency-like pairs such as "$5 and $" while
+// accepting real math (no leading/trailing spaces, no nested delimiters).
+func looksLikeInlineMath(inner string) bool {
+	if inner == "" || strings.TrimSpace(inner) != inner {
+		return false
+	}
+	return !strings.ContainsAny(inner, "`$")
 }
 
 func filterLatexSyntax(s string) string {
@@ -74,85 +239,86 @@ func filterLatexSyntax(s string) string {
 
 // ── Speculative Rewriting (mirrors Swift PartialEmphasisRewriter) ────────────
 
-var (
-	rePartialStrong = regexp.MustCompile(`(?:\*\*|__)\S*$`)
-	rePartialItalic = regexp.MustCompile(`(?:\*|_)\S*$`)
-)
-
 // rewriteSpeculative applies both emphasis and table speculative rewriting.
 func rewriteSpeculative(doc *Node) {
 	rewriteSpeculativeEmphasis(doc)
 	rewriteSpeculativeTable(doc)
 }
 
-// rewriteSpeculativeEmphasis closes partial emphasis at the end of streamed text.
+// rewriteSpeculativeEmphasis closes emphasis that is still open at the end of a
+// streamed document, so partially streamed `**bold` renders bold instead of
+// flickering between literals and formatted text.
+//
+// The inline parser emits an unmatched but *valid* opening delimiter as its own
+// text node marked with OpenDelimiter. This walk wraps everything after such a
+// marker in the rightmost inline container. A delimiter that could not open
+// emphasis (for example a trailing literal `*`) is left alone.
 func rewriteSpeculativeEmphasis(doc *Node) {
-	textNode := doc.RightmostDescendant()
-	if textNode == nil || textNode.Type != NodeText {
+	container := findRightmostInlineContainer(doc)
+	if container == nil {
 		return
 	}
-	text := textNode.Text
-	if text == "" {
-		return
-	}
-
-	parent := textNode.Parent
-	if parent == nil {
-		return
-	}
-
-	// Check partial strong: **text or __text at end
-	if loc := rePartialStrong.FindStringIndex(text); loc != nil && loc[1] == len(text) {
-		delimLen := 2
-		inner := text[loc[0]+delimLen:]
-		prefix := text[:loc[0]]
-		idx := textNode.IndexInParent()
+	for {
+		idx := -1
+		for i := len(container.Children) - 2; i >= 0; i-- {
+			child := container.Children[i]
+			if child.Type != NodeText || !child.OpenDelimiter || delimiterWidth(child.Text) == 0 {
+				continue
+			}
+			if !hasInlineContent(container.Children[i+1:]) {
+				continue
+			}
+			idx = i
+			break
+		}
 		if idx < 0 {
 			return
 		}
-		var newNodes []*Node
-		if prefix != "" {
-			pn := NewNode(NodeText)
-			pn.Text = prefix
-			newNodes = append(newNodes, pn)
-		}
-		sn := NewNode(NodeStrong)
-		in := NewNode(NodeText)
-		in.Text = inner
-		sn.Append(in)
-		newNodes = append(newNodes, sn)
-		parent.Children = append(parent.Children[:idx], append(newNodes, parent.Children[idx+1:]...)...)
-		for _, c := range newNodes {
-			c.Parent = parent
-		}
-		return
+		wrapTrailingInline(container, idx)
 	}
+}
 
-	// Check partial italic: *text or _text at end
-	if loc := rePartialItalic.FindStringIndex(text); loc != nil && loc[1] == len(text) {
-		delimLen := 1
-		inner := text[loc[0]+delimLen:]
-		prefix := text[:loc[0]]
-		idx := textNode.IndexInParent()
-		if idx < 0 {
-			return
-		}
-		var newNodes []*Node
-		if prefix != "" {
-			pn := NewNode(NodeText)
-			pn.Text = prefix
-			newNodes = append(newNodes, pn)
-		}
-		en := NewNode(NodeEmphasis)
-		in := NewNode(NodeText)
-		in.Text = inner
-		en.Append(in)
-		newNodes = append(newNodes, en)
-		parent.Children = append(parent.Children[:idx], append(newNodes, parent.Children[idx+1:]...)...)
-		for _, c := range newNodes {
-			c.Parent = parent
+func findRightmostInlineContainer(n *Node) *Node {
+	leaf := n.RightmostDescendant()
+	for p := leaf; p != nil; p = p.Parent {
+		switch p.Type {
+		case NodeParagraph, NodeHeading, NodeTableCell:
+			return p
 		}
 	}
+	return nil
+}
+
+func delimiterWidth(s string) int {
+	switch s {
+	case "*", "_":
+		return 1
+	case "**", "__":
+		return 2
+	}
+	return 0
+}
+
+func hasInlineContent(nodes []*Node) bool {
+	for _, n := range nodes {
+		if strings.TrimSpace(n.TextContent()) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func wrapTrailingInline(parent *Node, idx int) {
+	delim := parent.Children[idx]
+	node := NewNode(NodeEmphasis)
+	if delimiterWidth(delim.Text) == 2 {
+		node = NewNode(NodeStrong)
+	}
+	for _, child := range parent.Children[idx+1:] {
+		node.Append(child)
+	}
+	parent.Children = append(parent.Children[:idx], node)
+	node.Parent = parent
 }
 
 // rewriteSpeculativeTable detects half-formed tables in paragraphs and removes them.
@@ -254,27 +420,33 @@ func StreamOption() ParseOption {
 //	doc := parser.Parse("# Hello world", parser.DefaultOption())
 //	fmt.Println(doc.Children[0].Type) // prints 1 (NodeHeading)
 func Parse(src string, opt ParseOption) *Node {
+	src = strings.TrimPrefix(src, "\ufeff")
 	if opt.PreprocessLaTeX {
 		src = preprocessLaTeX(src)
 	}
 	lines := splitLines(src)
 	doc := parseDocument(lines)
-	ComputeIDs(doc)
 	if opt.SpeculativeRewrite {
 		rewriteSpeculative(doc)
 	}
+	ComputeIDs(doc)
 	return doc
 }
 
+// splitLines splits on LF and normalizes CRLF/CR line endings first, so that
+// Windows-style input does not leave stray carriage returns behind.
 func splitLines(s string) []string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
 	return strings.Split(s, "\n")
 }
 
 // ── Block Parser ────────────────────────────────────────────────────────────
 
 type blockParser struct {
-	lines []string
-	pos   int
+	lines      []string
+	pos        int
+	quoteDepth int // enclosing blockquote depth (0 = top level)
 }
 
 func parseDocument(lines []string) *Node {
@@ -286,7 +458,20 @@ func parseDocument(lines []string) *Node {
 
 func (bp *blockParser) parseBlocks(parent *Node) {
 	for bp.pos < len(bp.lines) {
+		start := bp.pos
 		bp.parseBlock(parent)
+		if bp.pos == start {
+			// Defensive: a block parser must always consume input. If it did
+			// not, keep the line as literal text instead of spinning forever.
+			if text := strings.TrimSpace(bp.lines[bp.pos]); text != "" {
+				para := NewNode(NodeParagraph)
+				tn := NewNode(NodeText)
+				tn.Text = bp.lines[bp.pos]
+				para.Append(tn)
+				parent.Append(para)
+			}
+			bp.pos++
+		}
 	}
 }
 
@@ -297,8 +482,8 @@ func (bp *blockParser) parseBlock(parent *Node) {
 	line := bp.lines[bp.pos]
 	trimmed := strings.TrimLeft(line, " ")
 
-	// Blank line
-	if trimmed == "" {
+	// Blank line (including lines that only contain tabs or other whitespace)
+	if strings.TrimSpace(line) == "" {
 		bp.pos++
 		return
 	}
@@ -321,7 +506,7 @@ func (bp *blockParser) parseBlock(parent *Node) {
 	}
 	// Blockquote
 	if trimmed[0] == '>' {
-		bp.parseBlockquote(parent, 0)
+		bp.parseBlockquote(parent, bp.quoteDepth)
 		return
 	}
 	// Unordered list
@@ -334,8 +519,8 @@ func (bp *blockParser) parseBlock(parent *Node) {
 		bp.parseOrderedList(parent)
 		return
 	}
-	// Table: line starts with | and next line is separator
-	if trimmed[0] == '|' && bp.pos+1 < len(bp.lines) && isTableSeparator(bp.lines[bp.pos+1]) {
+	// Table: header row followed by a separator row
+	if isTableStart(bp.lines, bp.pos) {
 		bp.parseTable(parent)
 		return
 	}
@@ -352,26 +537,44 @@ func (bp *blockParser) parseBlock(parent *Node) {
 
 func (bp *blockParser) tryParseHeading() (*Node, int) {
 	line := bp.lines[bp.pos]
-	i := 0
+
+	// Up to three leading spaces are allowed; four means indented code.
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 {
+		return nil, 0
+	}
+
+	i := indent
 	for i < len(line) && line[i] == '#' {
 		i++
 	}
-	if i == 0 || i > 6 {
+	level := i - indent
+	if level == 0 || level > 6 {
 		return nil, 0
 	}
-	if i < len(line) && line[i] != ' ' {
+	if i < len(line) && line[i] != ' ' && line[i] != '\t' {
 		return nil, 0
 	}
 	j := i
-	for j < len(line) && line[j] == ' ' {
+	for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
 		j++
 	}
-	text := strings.TrimSpace(line[j:])
-	text = strings.TrimRight(text, "# ")
-	text = strings.TrimRight(text, " ")
+	text := strings.TrimRight(line[j:], " \t")
+	// Remove a closing hash sequence only when it is preceded by whitespace,
+	// so that "# C#" keeps its trailing hash.
+	k := len(text)
+	for k > 0 && text[k-1] == '#' {
+		k--
+	}
+	if k < len(text) && (k == 0 || text[k-1] == ' ' || text[k-1] == '\t') {
+		text = strings.TrimRight(text[:k], " \t")
+	}
 
 	node := NewNode(NodeHeading)
-	node.Level = i
+	node.Level = level
 	parseInline(node, text)
 	return node, 1
 }
@@ -389,7 +592,7 @@ func isThematicBreak(line string) bool {
 	}
 	count := 0
 	for _, r := range trimmed {
-		if byte(r) == ch {
+		if r == rune(ch) {
 			count++
 		} else if r != ' ' && r != '\t' {
 			return false
@@ -545,8 +748,8 @@ func (bp *blockParser) parseBlockquote(parent *Node, depth int) {
 		bp.pos++
 	}
 
-	// Recursively parse inner content
-	subParser := &blockParser{lines: innerLines, pos: 0}
+	// Recursively parse inner content; nested quotes get depth+1.
+	subParser := &blockParser{lines: innerLines, pos: 0, quoteDepth: depth + 1}
 	subParser.parseBlocks(node)
 	parent.Append(node)
 }
@@ -734,20 +937,91 @@ func isTableSeparator(line string) bool {
 	return hasDash && hasPipe
 }
 
+// isTableStart reports whether a table begins at lines[pos]: a header row
+// containing a pipe followed by a separator row with the same cell count.
+// A leading pipe is optional, as in GFM.
+func isTableStart(lines []string, pos int) bool {
+	if pos+1 >= len(lines) {
+		return false
+	}
+	header := strings.TrimSpace(lines[pos])
+	if !strings.Contains(header, "|") {
+		return false
+	}
+	if !isTableSeparator(lines[pos+1]) {
+		return false
+	}
+	return len(parseTableRow(header)) == len(parseTableRow(lines[pos+1]))
+}
+
+// parseTableRow splits a table row on unescaped pipes that are outside code
+// spans. Escapes are kept for the inline parser to resolve.
 func parseTableRow(line string) []string {
 	trimmed := strings.TrimSpace(line)
 	if len(trimmed) > 0 && trimmed[0] == '|' {
 		trimmed = trimmed[1:]
 	}
-	if len(trimmed) > 0 && trimmed[len(trimmed)-1] == '|' {
+	if len(trimmed) > 0 && trimmed[len(trimmed)-1] == '|' && !isEscapedAt(trimmed, len(trimmed)-1) {
 		trimmed = trimmed[:len(trimmed)-1]
 	}
-	parts := strings.Split(trimmed, "|")
-	cells := make([]string, len(parts))
-	for i, p := range parts {
-		cells[i] = strings.TrimSpace(p)
+
+	var cells []string
+	var cur strings.Builder
+	for i := 0; i < len(trimmed); {
+		switch {
+		case trimmed[i] == '\\' && i+1 < len(trimmed):
+			cur.WriteByte(trimmed[i])
+			cur.WriteByte(trimmed[i+1])
+			i += 2
+		case trimmed[i] == '`':
+			run := 0
+			for i+run < len(trimmed) && trimmed[i+run] == '`' {
+				run++
+			}
+			cur.WriteString(trimmed[i : i+run])
+			i += run
+			if end := findCodeSpanEnd(trimmed, i, run); end >= 0 {
+				cur.WriteString(trimmed[i:end])
+				i = end
+			}
+		case trimmed[i] == '|':
+			cells = append(cells, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			i++
+		default:
+			cur.WriteByte(trimmed[i])
+			i++
+		}
 	}
+	cells = append(cells, strings.TrimSpace(cur.String()))
 	return cells
+}
+
+// isEscapedAt reports whether the byte at s[i] is preceded by an odd number of backslashes.
+func isEscapedAt(s string, i int) bool {
+	escaped := false
+	for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+		escaped = !escaped
+	}
+	return escaped
+}
+
+// tableAlignments maps separator cells (---, :--, --:, :--:) to alignments.
+func tableAlignments(cells []string) []string {
+	aligns := make([]string, len(cells))
+	for i, c := range cells {
+		left := strings.HasPrefix(c, ":")
+		right := strings.HasSuffix(c, ":")
+		switch {
+		case left && right:
+			aligns[i] = "center"
+		case right:
+			aligns[i] = "right"
+		case left:
+			aligns[i] = "left"
+		}
+	}
+	return aligns
 }
 
 func (bp *blockParser) parseTable(parent *Node) {
@@ -757,6 +1031,7 @@ func (bp *blockParser) parseTable(parent *Node) {
 	bp.pos++
 
 	if bp.pos < len(bp.lines) && isTableSeparator(bp.lines[bp.pos]) {
+		node.Align = tableAlignments(parseTableRow(bp.lines[bp.pos]))
 		bp.pos++
 	}
 
@@ -833,14 +1108,16 @@ func (bp *blockParser) parseParagraph(parent *Node) {
 		if isIndentedCodeStart(line) {
 			break
 		}
-		if trimmed[0] == '|' && bp.pos+1 < len(bp.lines) && isTableSeparator(bp.lines[bp.pos+1]) {
+		if isTableStart(bp.lines, bp.pos) {
 			break
 		}
 		lines = append(lines, line)
 		bp.pos++
 	}
 	if len(lines) == 0 {
-		return
+		// Never return without consuming a line; parseBlocks relies on progress.
+		lines = append(lines, bp.lines[bp.pos])
+		bp.pos++
 	}
 	node := NewNode(NodeParagraph)
 	text := strings.Join(lines, "\n")
@@ -853,7 +1130,7 @@ func isAtxHeading(line string) bool {
 	for i < len(line) && line[i] == '#' {
 		i++
 	}
-	return i >= 1 && i <= 6 && i < len(line) && line[i] == ' '
+	return i >= 1 && i <= 6 && i < len(line) && (line[i] == ' ' || line[i] == '\t')
 }
 
 // ── Inline Parser ───────────────────────────────────────────────────────────
@@ -901,11 +1178,14 @@ func (ip *inlineParser) parse(parent *Node) {
 				next := ip.text[ip.pos+1]
 				if next == '\n' {
 					parent.Append(NewNode(NodeHardBreak))
-					ip.pos += 2
 				} else {
-					ip.emitText(parent, string(next))
-					ip.pos += 2
+					// Append directly: emitText would advance separately and
+					// swallow the following character.
+					node := NewNode(NodeText)
+					node.Text = string(next)
+					parent.Append(node)
 				}
+				ip.pos += 2
 			} else {
 				ip.emitText(parent, "\\")
 			}
@@ -989,7 +1269,7 @@ func (ip *inlineParser) parseEmphasis(parent *Node, delim byte) {
 		count++
 		ip.pos++
 	}
-	if count > 2 {
+	if count > 3 {
 		ip.pos = start + 1
 		node := NewNode(NodeText)
 		node.Text = string(delim)
@@ -998,41 +1278,109 @@ func (ip *inlineParser) parseEmphasis(parent *Node, delim byte) {
 	}
 	delimStr := strings.Repeat(string(delim), count)
 
-	searchPos := ip.pos
-	found := false
-	for searchPos < len(ip.text) {
-		if ip.text[searchPos] == delim {
-			endCount := 0
-			endStart := searchPos
-			for searchPos < len(ip.text) && ip.text[searchPos] == delim {
-				endCount++
-				searchPos++
-			}
-			if endCount >= count {
-				innerText := ip.text[ip.pos:endStart]
-				if innerText != "" {
-					var node *Node
-					if count == 2 {
-						node = NewNode(NodeStrong)
-					} else {
-						node = NewNode(NodeEmphasis)
-					}
-					parseInline(node, innerText)
-					parent.Append(node)
-				}
-				ip.pos = searchPos
-				found = true
-				break
-			}
-		} else {
-			searchPos++
-		}
-	}
-	if !found {
+	if !canOpenEmphasis(ip.text, start, ip.pos, delim) {
+		ip.pos = start + count
 		node := NewNode(NodeText)
 		node.Text = delimStr
 		parent.Append(node)
+		return
 	}
+
+	closer, _ := findEmphasisCloser(ip.text, ip.pos, delim, count)
+	if closer < 0 {
+		ip.pos = start + count
+		node := NewNode(NodeText)
+		node.Text = delimStr
+		// Remember that this was a valid opener so the streaming rewriter can
+		// close it speculatively once more text arrives.
+		node.OpenDelimiter = true
+		parent.Append(node)
+		return
+	}
+
+	innerText := ip.text[ip.pos:closer]
+	if innerText == "" {
+		ip.pos = start + count
+		node := NewNode(NodeText)
+		node.Text = delimStr
+		parent.Append(node)
+		return
+	}
+
+	switch count {
+	case 2:
+		node := NewNode(NodeStrong)
+		parseInline(node, innerText)
+		parent.Append(node)
+	case 3:
+		// ***x*** is emphasis wrapping strong.
+		strong := NewNode(NodeStrong)
+		parseInline(strong, innerText)
+		em := NewNode(NodeEmphasis)
+		em.Append(strong)
+		parent.Append(em)
+	default:
+		node := NewNode(NodeEmphasis)
+		parseInline(node, innerText)
+		parent.Append(node)
+	}
+	// Consume only the delimiters we matched; an over-long closing run leaves
+	// the remainder as literal text.
+	ip.pos = closer + count
+}
+
+// canOpenEmphasis applies a simplified version of the CommonMark flanking
+// rules: the delimiter must be followed by non-space, and `_` may not open
+// emphasis inside a word (so snake_case stays literal).
+func canOpenEmphasis(s string, start, after int, delim byte) bool {
+	if after >= len(s) {
+		return false
+	}
+	switch s[after] {
+	case ' ', '\t', '\n':
+		return false
+	}
+	if delim == '_' && start > 0 && isWordChar(s[start-1]) {
+		return false
+	}
+	return true
+}
+
+// findEmphasisCloser returns the index of the closing delimiter run and its length.
+func findEmphasisCloser(s string, from int, delim byte, count int) (int, int) {
+	for i := from; i < len(s); {
+		if s[i] != delim {
+			i++
+			continue
+		}
+		runStart := i
+		run := 0
+		for i < len(s) && s[i] == delim {
+			run++
+			i++
+		}
+		if runStart == 0 {
+			continue
+		}
+		switch s[runStart-1] {
+		case ' ', '\t', '\n':
+			continue
+		}
+		if delim == '_' && i < len(s) && isWordChar(s[i]) {
+			continue
+		}
+		if run >= count {
+			return runStart, run
+		}
+	}
+	return -1, 0
+}
+
+func isWordChar(b byte) bool {
+	return b == '_' || b >= 0x80 ||
+		(b >= '0' && b <= '9') ||
+		(b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z')
 }
 
 // ── Strikethrough ───────────────────────────────────────────────────────────
@@ -1193,14 +1541,4 @@ func removeTrailingSpaces(parent *Node) {
 			parent.Children = parent.Children[:len(parent.Children)-1]
 		}
 	}
-}
-
-// isSpace returns true if r is a space or tab.
-func isSpace(r rune) bool {
-	return r == ' ' || r == '\t'
-}
-
-// trimLeftSpaces trims leading spaces from a string.
-func trimLeftSpaces(s string) string {
-	return strings.TrimLeftFunc(s, unicode.IsSpace)
 }

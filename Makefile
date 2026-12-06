@@ -20,7 +20,7 @@ help: ## Show available targets.
 # ── Build ────────────────────────────────────────────────────────────────────
 
 .PHONY: build
-build: ## Build the mdrender binary.
+build: ## Build the GoStreamingMarkdown binary.
 	go build $(GOFLAGS) -o $(BINARY) $(MODULE)
 
 .PHONY: install

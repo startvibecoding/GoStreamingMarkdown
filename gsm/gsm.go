@@ -27,15 +27,13 @@ import (
 //	stream.Update("# Growing document")
 //	fmt.Print(stream.Output())
 type Stream struct {
-	width    int
-	theme    *renderer.Theme
 	renderer *renderer.Renderer
 	builder  string
 }
 
 // NewStream creates a new streaming renderer.
 // width is the terminal width (use 0 for default 80).
-// theme is the color theme (use nil for auto-detect).
+// theme is the color theme (use nil for the default dark theme).
 //
 // Example:
 //
@@ -50,8 +48,6 @@ func NewStream(width int, theme *renderer.Theme) *Stream {
 		theme = renderer.DefaultTheme()
 	}
 	return &Stream{
-		width:    width,
-		theme:    theme,
 		renderer: renderer.New(theme, width),
 	}
 }

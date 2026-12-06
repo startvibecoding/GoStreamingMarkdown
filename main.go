@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,47 +29,62 @@ func main() {
 
 	// Parse flags
 	filePath := ""
+	haveFile := false
 	streamMode := false
 	delay := 0
 	themeName := "auto"
 	width := 0
 
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
+		arg := args[i]
+		switch arg {
 		case "-h", "--help":
 			printUsage()
 			os.Exit(0)
 		case "-s", "--stream":
 			streamMode = true
 		case "-d", "--delay":
-			if i+1 < len(args) {
-				i++
-				d, err := time.ParseDuration(args[i])
-				if err != nil {
-					fatal("invalid duration: %s", args[i])
-				}
-				delay = int(d)
+			value, ok := flagValue(args, &i)
+			if !ok {
+				fatal("missing value for %s", arg)
 			}
+			d, err := time.ParseDuration(value)
+			if err != nil {
+				fatal("invalid duration: %s", value)
+			}
+			delay = int(d)
 		case "-t", "--theme":
-			if i+1 < len(args) {
-				i++
-				themeName = args[i]
+			value, ok := flagValue(args, &i)
+			if !ok {
+				fatal("missing value for %s", arg)
 			}
+			themeName = value
 		case "-w", "--width":
-			if i+1 < len(args) {
-				i++
-				w := 0
-				fmt.Sscanf(args[i], "%d", &w)
-				if w > 0 {
-					width = w
+			value, ok := flagValue(args, &i)
+			if !ok {
+				fatal("missing value for %s", arg)
+			}
+			w, err := strconv.Atoi(value)
+			if err != nil || w <= 0 {
+				fatal("invalid width: %s", value)
+			}
+			width = w
+		case "--":
+			for _, rest := range args[i+1:] {
+				if haveFile {
+					fatal("unexpected argument: %s", rest)
 				}
+				filePath, haveFile = rest, true
 			}
+			i = len(args)
 		default:
-			if !strings.HasPrefix(args[i], "-") {
-				filePath = args[i]
-			} else {
-				fatal("unknown flag: %s", args[i])
+			if strings.HasPrefix(arg, "-") && arg != "-" {
+				fatal("unknown flag: %s", arg)
 			}
+			if haveFile {
+				fatal("unexpected argument: %s", arg)
+			}
+			filePath, haveFile = arg, true
 		}
 	}
 
@@ -86,12 +103,12 @@ func main() {
 	case "auto":
 		theme = autoDetectTheme()
 	default:
-		theme = renderer.DefaultTheme()
+		fatal("unknown theme %q (want auto, dark, or light)", themeName)
 	}
 
-	// Open input
+	// Open input ("-" means stdin).
 	var input io.Reader
-	if filePath != "" {
+	if filePath != "" && filePath != "-" {
 		f, err := os.Open(filePath)
 		if err != nil {
 			fatal("cannot open %s: %v", filePath, err)
@@ -103,10 +120,21 @@ func main() {
 	}
 
 	if streamMode {
-		runStream(input, width, theme, time.Duration(delay))
-	} else {
-		runOneShot(input, width, theme)
+		if err := runStream(input, width, theme, time.Duration(delay)); err != nil {
+			fatal("%v", err)
+		}
+		return
 	}
+	runOneShot(input, width, theme)
+}
+
+// flagValue consumes the next argument as a flag value.
+func flagValue(args []string, i *int) (string, bool) {
+	if *i+1 >= len(args) {
+		return "", false
+	}
+	*i = *i + 1
+	return args[*i], true
 }
 
 func runOneShot(input io.Reader, width int, theme *renderer.Theme) {
@@ -119,14 +147,30 @@ func runOneShot(input io.Reader, width int, theme *renderer.Theme) {
 	fmt.Print(r.Render(doc))
 }
 
-func runStream(input io.Reader, width int, theme *renderer.Theme, delay time.Duration) {
+func runStream(input io.Reader, width int, theme *renderer.Theme, delay time.Duration) error {
 	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
 	var accumulated strings.Builder
 
+	// Restore the terminal on Ctrl-C as well as on normal exit.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+	defer signal.Stop(interrupt)
+	done := make(chan struct{})
+	defer close(done)
+
 	fmt.Print("\033[?1049h")       // enter alternate screen
 	defer fmt.Print("\033[?1049l") // leave alternate screen
+
+	go func() {
+		select {
+		case <-interrupt:
+			fmt.Print("\033[?1049l")
+			os.Exit(130)
+		case <-done:
+		}
+	}()
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -147,9 +191,7 @@ func runStream(input io.Reader, width int, theme *renderer.Theme, delay time.Dur
 			time.Sleep(delay)
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		fatal("read error: %v", err)
-	}
+	return scanner.Err()
 }
 
 // autoDetectTheme checks COLORFGBG to detect light/dark terminal.
@@ -177,7 +219,12 @@ func autoDetectTheme() *renderer.Theme {
 }
 
 func detectWidth() int {
-	// Default fallback; could use ioctl TIOCGWINSZ but keeping it simple
+	if cols := os.Getenv("COLUMNS"); cols != "" {
+		if w, err := strconv.Atoi(cols); err == nil && w > 0 {
+			return w
+		}
+	}
+	// Fallback; ioctl TIOCGWINSZ would require platform-specific code.
 	return 80
 }
 
