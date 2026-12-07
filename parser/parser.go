@@ -1137,7 +1137,7 @@ func (ip *inlineParser) parse(parent *Node) {
 				ip.emitText(parent, "!")
 			}
 		case '<':
-			if !ip.tryParseAutolink(parent) {
+			if !ip.tryParseBreak(parent) && !ip.tryParseAutolink(parent) {
 				ip.emitText(parent, "<")
 			}
 		case '\\':
@@ -1178,6 +1178,26 @@ func (ip *inlineParser) parse(parent *Node) {
 			}
 		}
 	}
+}
+
+func (ip *inlineParser) tryParseBreak(parent *Node) bool {
+	remaining := ip.text[ip.pos:]
+	if len(remaining) < 4 || !strings.EqualFold(remaining[:3], "<br") {
+		return false
+	}
+	end := 3
+	for end < len(remaining) && (remaining[end] == ' ' || remaining[end] == '\t') {
+		end++
+	}
+	if end < len(remaining) && remaining[end] == '/' {
+		end++
+	}
+	if end >= len(remaining) || remaining[end] != '>' {
+		return false
+	}
+	parent.Append(NewNode(NodeHardBreak))
+	ip.pos += end + 1
+	return true
 }
 
 func (ip *inlineParser) emitText(parent *Node, text string) {

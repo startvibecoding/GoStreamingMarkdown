@@ -13,6 +13,7 @@ fully implementing the Preprocess → Parse → Rewrite → Render four-stage pi
 |----------|---------|
 | **Headings** | ATX `# ~ ######` with colored levels |
 | **Emphasis** | `*italic*`, `**bold**`, `~~strikethrough~~` |
+| **Line breaks** | `<br>`, `<br/>`, and `<br />` start a new line in paragraphs and table cells. Tag names are case-insensitive. |
 | **Code** | Inline `` `code` ``, fenced code blocks ` ```lang ``` ` with language label and automatic line wrapping |
 | **Lists** | Ordered `1.`, unordered `- * +`, task lists `- [x]` |
 | **Blockquotes** | `> blockquote` with nesting support |

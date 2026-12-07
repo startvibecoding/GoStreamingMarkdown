@@ -562,7 +562,7 @@ func (r *Renderer) renderTable(n *parser.Node) {
 					// Render cell WITH inline formatting (not just plain text)
 					sub := &Renderer{theme: r.theme, width: r.width}
 					sub.renderInlineContent(cell)
-					cells = append(cells, strings.TrimSpace(strings.TrimRight(sub.buf.String(), "\n")))
+					cells = append(cells, sub.buf.String())
 				}
 			}
 			rows = append(rows, row{cells: cells, isHeader: child.IsTableHeader})
@@ -582,8 +582,8 @@ func (r *Renderer) renderTable(n *parser.Node) {
 	colWidths := make([]int, colCount)
 	for _, rw := range rows {
 		for i, cell := range rw.cells {
-			if i < colCount {
-				w := visualWidth(cell)
+			for _, line := range strings.Split(cell, "\n") {
+				w := visualWidth(line)
 				if w > colWidths[i] {
 					colWidths[i] = w
 				}
@@ -864,10 +864,10 @@ func wrapANSI(text string, maxWidth int, indent string, lineSpacing int) string 
 	activeStyles := ""
 	lineHasContent := false
 
-	flushLine := func() {
+	flushLine := func(extraLines int) {
 		out.Write(line.Bytes())
 		out.WriteByte('\n')
-		for i := 0; i < lineSpacing; i++ {
+		for i := 0; i < extraLines; i++ {
 			out.WriteByte('\n')
 		}
 		line.Reset()
@@ -884,17 +884,19 @@ func wrapANSI(text string, maxWidth int, indent string, lineSpacing int) string 
 
 	flushWord := func() {
 		if wordCol == 0 {
+			line.Write(word.Bytes())
+			word.Reset()
 			return
 		}
 		if lineHasContent && col+wordCol > availWidth {
-			flushLine()
+			flushLine(lineSpacing)
 		}
 		if wordCol > availWidth {
 			// A single token wider than the line (long URL, CJK text without
 			// spaces): hard-wrap it instead of overflowing the terminal.
 			for i, part := range hardWrapANSI(word.String(), availWidth) {
 				if i > 0 {
-					flushLine()
+					flushLine(lineSpacing)
 				}
 				line.WriteString(part)
 				col += visualWidth(part)
@@ -920,11 +922,14 @@ func wrapANSI(text string, maxWidth int, indent string, lineSpacing int) string 
 			continue
 		}
 		for _, ch := range seg.text {
-			if ch == ' ' || ch == '\t' {
+			if ch == '\n' {
+				flushWord()
+				flushLine(0)
+			} else if ch == ' ' || ch == '\t' {
 				flushWord()
 				// Tabs are normalized to a single space so width math matches output.
 				if col+1 > availWidth && lineHasContent {
-					flushLine()
+					flushLine(lineSpacing)
 				} else {
 					line.WriteByte(' ')
 					col++

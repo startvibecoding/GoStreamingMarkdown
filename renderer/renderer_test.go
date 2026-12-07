@@ -369,6 +369,23 @@ func TestRenderOrderedListWrapping(t *testing.T) {
 
 // ── Table Rendering ─────────────────────────────────────────────────────────
 
+func TestRenderHTMLBreaks(t *testing.T) {
+	for _, tag := range []string{"<br>", "<BR/>", "<Br />"} {
+		assertContains(t, renderStripped("甲乙"+tag+tag+"丙丁", 4), "甲乙\n\n丙丁")
+	}
+	for _, literal := range []string{"`<br>`", "```\n<br>\n```", `\<br>`} {
+		assertContains(t, renderStripped(literal, 80), "<br>")
+	}
+	assertContains(t, renderStripped("<break> <br", 80), "<break> <br")
+}
+
+func TestRenderTableHTMLBreaks(t *testing.T) {
+	src := "| A | B |\n|---|---|\n| <br>甲乙<br>**丙**<br> | X |"
+	out := renderStripped(src, 80)
+	assertContains(t, out, "│      │ X   │\n│ 甲乙 │     │\n│ 丙   │     │\n│      │     │")
+	assertTableLinesEqualWidth(t, out)
+}
+
 func TestRenderTableBasic(t *testing.T) {
 	src := "| A | B |\n|---|---|\n| 1 | 2 |"
 	out := renderStripped(src, 80)

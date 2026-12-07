@@ -39,6 +39,16 @@ func chunkByRunes(s string, chunkSize int) []string {
 	return chunks
 }
 
+func TestStreamSplitHTMLBreak(t *testing.T) {
+	stream := NewStream(80, nil)
+	stream.Update("甲<b")
+	stream.Update("甲<br /")
+	stream.Update("甲<br />乙")
+	if out := strings.TrimSpace(stripANSI(stream.Output())); out != "甲\n乙" {
+		t.Fatalf("unexpected streamed break: %q", out)
+	}
+}
+
 func TestStreamOutputPreservesUnicodeOrderForSSEText(t *testing.T) {
 	const sseText = "已改回 `https://se.lab.bza.edu.cn`,编译通过。\n\n现在 baseURL 默认是 `https://se.lab.bza.edu.cn`,仍保留了 `OSCANNER_BASE_URL` 环境变量覆盖能力(需要时 `OSCANNER_BASE_URL=xxx go run .` 即可换地址)。\n\n需要注意:之前提交检查那步触发了 429 限流(每个 IP 5 小时内最多 3 次)。带上 `x-secret-token` 后仍被限流,说明该 token 在公网 443 入口未豁免限流。等限流窗口过去,或换个出口 IP,再跑 `/tmp/demo` 就能完整走完 1–5 步。要我现在重试一次看是否已解除限流吗?"
 	expectedInOrder := []string{
