@@ -1074,6 +1074,57 @@ func TestSpeculativeTableWithSeparator(t *testing.T) {
 	}
 }
 
+func TestStreamRestoresLiteralPipeParagraph(t *testing.T) {
+	for _, line := range []string{"ordinary text", "| more text", ": prose"} {
+		doc := parseStream("| literal bar\n" + line)
+		assertText(t, doc, "| literal bar " + line + "\n")
+	}
+}
+
+func TestBackslashBeforeUnicode(t *testing.T) {
+	assertText(t, parse(`C:\资料`), "C:\\资料\n")
+}
+
+func TestLongerClosingFence(t *testing.T) {
+	for _, fence := range []string{"```", "~~~"} {
+		doc := parse(fence + "\nx\n" + fence + fence[:1] + "\n# next")
+		code := findNode(doc, NodeFencedCodeBlock)
+		if code == nil || code.Code != "x" || findNode(doc, NodeHeading) == nil {
+			t.Fatalf("longer closing fence did not end %q block", fence)
+		}
+	}
+}
+
+func TestIndentedBlockMathSource(t *testing.T) {
+	for _, input := range []string{"    $$x$$", "\t\\[x\\]"} {
+		code := findNode(parse(input), NodeIndentedCodeBlock)
+		if code == nil || code.Code != strings.TrimSpace(input) {
+			t.Fatalf("lost indented code in %q", input)
+		}
+	}
+}
+
+func TestEmphasisWithEscapedCloser(t *testing.T) {
+	em := findNode(parse(`*foo\*bar*`), NodeEmphasis)
+	if em == nil || em.TextContent() != "foo*bar" {
+		t.Fatal("escaped asterisk should be inside emphasis")
+	}
+}
+
+func TestListContinuationMath(t *testing.T) {
+	for _, marker := range []string{"- ", "1. "} {
+		doc := parse(marker + "first\n   \\(a +\n   b\\)\n" + marker + "next")
+		items := findAllNodes(doc, NodeListItem)
+		if len(items) != 2 {
+			t.Fatalf("expected two items for %q", marker)
+		}
+		span := findNode(items[0], NodeCodeSpan)
+		if span == nil || span.Text != "\\(a +\nb\\)" {
+			t.Fatalf("lost multiline math in %q list", marker)
+		}
+	}
+}
+
 func TestSpeculativeDisabled(t *testing.T) {
 	doc := parse("Yeah, this is **cool")
 	// Without speculative rewrite, ** should remain as text
@@ -1519,6 +1570,51 @@ func TestLaTeXEscapedDollar(t *testing.T) {
 	doc := parse(`price \$5 or $10`)
 	if findNode(doc, NodeCodeSpan) != nil {
 		t.Error("escaped dollar should not start inline math")
+	}
+}
+
+func TestInlineMathDelimiters(t *testing.T) {
+	for _, formula := range []string{"\\(a +\nb\\)", `$a+\$b$`, `$a\\$`} {
+		doc := parse("before " + formula + " after")
+		spans := findAllNodes(doc, NodeCodeSpan)
+		if len(spans) != 1 || spans[0].Text != formula {
+			t.Errorf("expected one math span containing %q", formula)
+		}
+	}
+	for _, input := range []string{"$a\nb$", "\\(a\n\nb\\)", "$a+\\$b"} {
+		if findNode(parse(input), NodeCodeSpan) != nil {
+			t.Errorf("unexpected math span in %q", input)
+		}
+	}
+}
+
+func TestTableMathWithPipe(t *testing.T) {
+	doc := parse("$a|b$ | header\n--- | ---\n$c|d$ | body")
+	spans := findAllNodes(doc, NodeCodeSpan)
+	if findNode(doc, NodeTable) == nil || len(spans) != 2 || spans[0].Text != "$a|b$" || spans[1].Text != "$c|d$" {
+		t.Fatal("expected two intact math spans in the table")
+	}
+}
+
+func TestIndentedTableExample(t *testing.T) {
+	for _, indent := range []string{"    ", "\t"} {
+		doc := parse(indent + "A | B\n" + indent + "--- | ---")
+		code := findNode(doc, NodeIndentedCodeBlock)
+		if code == nil || code.Code != "A | B\n--- | ---" {
+			t.Errorf("expected intact table source with indent %q", indent)
+		}
+	}
+}
+
+func TestUnicodeEmphasisBoundaries(t *testing.T) {
+	em := findNode(parse("中文（_重点_）。"), NodeEmphasis)
+	if em == nil || em.TextContent() != "重点" {
+		t.Fatal("expected emphasis inside full-width parentheses")
+	}
+	for _, input := range []string{"中_重_文", "（_　重点_）", "（_重点　_）"} {
+		if findNode(parse(input), NodeEmphasis) != nil {
+			t.Errorf("unexpected emphasis in %q", input)
+		}
 	}
 }
 

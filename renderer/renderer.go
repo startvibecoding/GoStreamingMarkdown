@@ -854,8 +854,8 @@ func wrapANSI(text string, maxWidth int, indent string, lineSpacing int) string 
 	}
 	indentW := visualWidth(indent)
 	availWidth := maxWidth - indentW
-	if availWidth < 10 {
-		availWidth = 10
+	if availWidth < 1 {
+		availWidth = 1
 	}
 
 	var out bytes.Buffer

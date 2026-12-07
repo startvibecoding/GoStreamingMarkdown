@@ -610,6 +610,12 @@ func TestWrapANSIWordBoundary(t *testing.T) {
 	}
 }
 
+func TestWrapANSINarrowWidth(t *testing.T) {
+	if got := wrapANSI("abcdefghijkl", 5, "", 0); got != "abcde\nfghij\nkl" {
+		t.Fatalf("unexpected narrow wrapping: %q", got)
+	}
+}
+
 func TestWrapANSIPreservesStyles(t *testing.T) {
 	input := "\033[1mHello world this is bold text\033[0m"
 	result := wrapANSI(input, 15, "", 0)
